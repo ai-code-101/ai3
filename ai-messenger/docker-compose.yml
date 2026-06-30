@@ -1,0 +1,102 @@
+version: "3.9"
+
+# AI Business Messenger — full stack
+#
+# By default this compose file assumes you ALREADY have Ollama running on
+# your host machine (e.g. in WSL, as you do with `qwen2.5:3b`), reachable
+# from inside Docker via host.docker.internal. This avoids downloading a
+# second copy of the model into a container.
+#
+# If you'd rather run Ollama as its own container instead, see the
+# commented-out `ollama` service at the bottom and switch
+# AI_SERVICE's OLLAMA_BASE_URL to http://ollama:11434.
+
+services:
+  mongo:
+    image: mongo:7
+    container_name: ai-messenger-mongo
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  ai-service:
+    build:
+      context: ./ai-service
+    container_name: ai-messenger-ai-service
+    restart: unless-stopped
+    environment:
+      - OLLAMA_BASE_URL=http://host.docker.internal:11434
+      - DEFAULT_MODEL=qwen2.5:3b
+      - MONGO_URI=mongodb://mongo:27017
+      - MONGO_DB_NAME=ai_messenger
+      - REQUEST_TIMEOUT_SECONDS=60
+    extra_hosts:
+      - "host.docker.internal:host-gateway" # lets the container reach Ollama on your host/WSL
+    depends_on:
+      mongo:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+
+  backend:
+    build:
+      context: ./backend
+    container_name: ai-messenger-backend
+    restart: unless-stopped
+    environment:
+      - PORT=8080
+      - MONGO_URI=mongodb://mongo:27017
+      - MONGO_DB_NAME=ai_messenger
+      - JWT_SECRET=change_this_to_a_long_random_secret_in_production
+      - JWT_EXPIRY_HOURS=24
+      - AI_SERVICE_URL=http://ai-service:8000
+      - FRONTEND_ORIGIN=http://localhost:5173
+      - GIN_MODE=release
+    depends_on:
+      mongo:
+        condition: service_healthy
+      ai-service:
+        condition: service_started
+    ports:
+      - "8080:8080"
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_BASE_URL: http://localhost:8080/api
+        VITE_WS_BASE_URL: ws://localhost:8080
+    container_name: ai-messenger-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "5173:80"
+
+volumes:
+  mongo-data:
+
+# --- Optional: run Ollama itself inside Docker instead of using your host's ---
+# Uncomment this service and change ai-service's OLLAMA_BASE_URL above to
+# http://ollama:11434 if you'd rather not rely on host.docker.internal.
+#
+#  ollama:
+#    image: ollama/ollama:latest
+#    container_name: ai-messenger-ollama
+#    restart: unless-stopped
+#    ports:
+#      - "11434:11434"
+#    volumes:
+#      - ollama-data:/root/.ollama
+#    # After starting, pull the model once with:
+#    #   docker exec -it ai-messenger-ollama ollama pull qwen2.5:3b
+#
+# volumes:
+#   ollama-data:
